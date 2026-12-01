@@ -9,4 +9,7 @@ import java.util.Optional;
 @Repository
 public interface TeamFormRepository extends JpaRepository<TeamForm, Long> {
     Optional<TeamForm> findByTeamIdAndLeagueIdAndSeason(Long teamId, Long leagueId, Integer season);
+
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = "team")
+    java.util.List<TeamForm> findByLeagueIdAndSeasonOrderByLeaguePositionAsc(Long leagueId, Integer season);
 }

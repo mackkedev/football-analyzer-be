@@ -1,203 +1,249 @@
 package com.footballanalyzer.integration.claude;
 
+import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.core.JsonValue;
+import com.anthropic.models.messages.ContentBlock;
+import com.anthropic.models.messages.Message;
+import com.anthropic.models.messages.MessageCreateParams;
+import com.anthropic.models.messages.MessageParam;
+import com.anthropic.models.messages.OutputConfig;
+import com.anthropic.models.messages.ServerToolUsage;
+import com.anthropic.models.messages.StopReason;
+import com.anthropic.models.messages.WebSearchTool20260209;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.footballanalyzer.config.ClaudeAIConfig;
+import com.footballanalyzer.integration.AiPrompts;
+import com.footballanalyzer.integration.AiUsageTracker;
 import lombok.Data;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
-import org.springframework.web.reactive.function.client.WebClient;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
+/**
+ * Claude via the official Anthropic Java SDK. Used as the fallback when Gemini fails (see FallbackAIClient),
+ * with the same prompts as Gemini so the answers have the same shape.
+ */
 @Slf4j
 @Component
 public class ClaudeAIClient implements AIClient {
 
-    private final WebClient webClient;
+    /** A web-search turn can pause server-side; resume it at most this many times. */
+    private static final int MAX_CONTINUATIONS = 5;
+    /** Searches allowed per probability request (13 matches). Each search is billed on top of tokens. */
+    private static final long MAX_WEB_SEARCHES = 15;
+    /** Server-side refusal fallback: if Claude declines, the API retries on a suitable model itself. */
+    private static final String FALLBACK_BETA = "server-side-fallback-2026-07-01";
+
     private final ClaudeAIConfig config;
     private final ObjectMapper objectMapper;
+    private final AiUsageTracker usageTracker;
+    private volatile AnthropicClient client; // built on first use, only when the key is set
 
-    public ClaudeAIClient(@Qualifier("claudeWebClient") WebClient webClient, ClaudeAIConfig config, ObjectMapper objectMapper) {
-        this.webClient = webClient;
+    public ClaudeAIClient(ClaudeAIConfig config, ObjectMapper objectMapper, AiUsageTracker usageTracker) {
         this.config = config;
         this.objectMapper = objectMapper;
+        this.usageTracker = usageTracker;
     }
 
     /**
-     * Send a match analysis request to Claude and get structured JSON back.
+     * True when CLAUDE_API_KEY is set. When it isn't, Spring leaves the literal placeholder
+     * in the config, so treat that as missing too.
      */
+    public boolean isConfigured() {
+        String key = config.getApiKey();
+        return key != null && !key.isBlank() && !key.startsWith("${");
+    }
+
+    public String getModel() {
+        return config.getModel();
+    }
+
+    @Override
     public AnalysisResponse analyzeMatch(String matchContext) {
-        log.info("Sending match analysis request to Claude (model={})", config.getModel());
-
-        Map<String, Object> requestBody = Map.of(
-                "model", config.getModel(),
-                "max_tokens", config.getMaxTokens(),
-                "system", SYSTEM_PROMPT,
-                "messages", List.of(
-                        Map.of("role", "user", "content", matchContext + "\n\n" + RESPONSE_FORMAT_INSTRUCTIONS)
-                )
-        );
-
-        try {
-            ClaudeResponse response = webClient.post()
-                    .uri("/messages")
-                    .bodyValue(requestBody)
-                    .exchangeToMono(clientResponse -> {
-                        if (clientResponse.statusCode().isError()) {
-                            return clientResponse.bodyToMono(String.class)
-                                    .doOnNext(body -> log.error("Claude API error ({}): {}", clientResponse.statusCode(), body))
-                                    .then(reactor.core.publisher.Mono.empty());
-                        }
-                        return clientResponse.bodyToMono(ClaudeResponse.class);
-                    })
-                    .block();
-
-            if (response != null && response.getContent() != null && !response.getContent().isEmpty()) {
-                String rawText = response.getContent().get(0).getText();
-                log.debug("Claude raw response: {}", rawText);
-
-                // Extract JSON from response (Claude might wrap it in ```json blocks)
-                String jsonStr = extractJson(rawText);
-                AnalysisResponse analysisResponse = objectMapper.readValue(jsonStr, AnalysisResponse.class);
-                analysisResponse.setRawResponse(rawText);
-                analysisResponse.setModel(config.getModel());
-                return analysisResponse;
-            }
-        } catch (Exception e) {
-            log.error("Failed to get analysis from Claude", e);
-        }
-        return null;
+        Answer answer = ask("match-analysis", AiPrompts.MATCH_SYSTEM_PROMPT,
+                matchContext + "\n\n" + AiPrompts.MATCH_RESPONSE_FORMAT, false);
+        AnalysisResponse response = parse(answer.text(), AnalysisResponse.class, "match-analysis");
+        response.setRawResponse(answer.text());
+        response.setModel(config.getModel());
+        return response;
     }
 
-    /**
-     * Analyze all 13 Stryktipset matches in a single call, returning 1/X/2 predictions.
-     */
+    @Override
     public StryktipsetPredictionsResponse analyzeStryktipset(String matchContext) {
-        log.info("Sending Stryktipset analysis request to Claude (model={})", config.getModel());
-
-        Map<String, Object> requestBody = Map.of(
-                "model", config.getModel(),
-                "max_tokens", 4000,
-                "system", STRYKTIPSET_SYSTEM_PROMPT,
-                "messages", List.of(
-                        Map.of("role", "user", "content", matchContext + "\n\n" + STRYKTIPSET_RESPONSE_FORMAT)
-                )
-        );
-
-        try {
-            ClaudeResponse response = webClient.post()
-                    .uri("/messages")
-                    .bodyValue(requestBody)
-                    .exchangeToMono(clientResponse -> {
-                        if (clientResponse.statusCode().isError()) {
-                            return clientResponse.bodyToMono(String.class)
-                                    .doOnNext(body -> log.error("Claude API error ({}): {}", clientResponse.statusCode(), body))
-                                    .then(reactor.core.publisher.Mono.empty());
-                        }
-                        return clientResponse.bodyToMono(ClaudeResponse.class);
-                    })
-                    .block();
-
-            if (response != null && response.getContent() != null && !response.getContent().isEmpty()) {
-                String rawText = response.getContent().get(0).getText();
-                log.debug("Claude Stryktipset raw response: {}", rawText);
-
-                String jsonStr = extractJson(rawText);
-                return objectMapper.readValue(jsonStr, StryktipsetPredictionsResponse.class);
-            }
-        } catch (Exception e) {
-            log.error("Failed to get Stryktipset analysis from Claude", e);
-        }
-        return null;
+        Answer answer = ask("stryktipset-analysis", AiPrompts.STRYKTIPSET_SYSTEM_PROMPT,
+                matchContext + "\n\n" + AiPrompts.STRYKTIPSET_RESPONSE_FORMAT, false);
+        return parse(answer.text(), StryktipsetPredictionsResponse.class, "stryktipset-analysis");
     }
 
     @Override
     public StryktipsetCouponResponse generateStryktipsetCoupon(String matchContext) {
-        log.warn("generateStryktipsetCoupon not implemented for ClaudeAIClient — use GeminiAIClient");
-        return null;
+        Answer answer = ask("stryktipset-coupon", AiPrompts.COUPON_SYSTEM_PROMPT,
+                matchContext + "\n\n" + AiPrompts.COUPON_RESPONSE_FORMAT, false);
+        return parse(answer.text(), StryktipsetCouponResponse.class, "stryktipset-coupon");
     }
 
     @Override
     public BetBuilderResponse analyzeBetBuilder(String matchContext) {
-        log.info("Sending bet builder analysis request to Claude (model={})", config.getModel());
+        Answer answer = ask("bet-builder", AiPrompts.BET_BUILDER_SYSTEM_PROMPT,
+                matchContext + "\n\n" + AiPrompts.BET_BUILDER_RESPONSE_FORMAT, false);
+        BetBuilderResponse response = parse(answer.text(), BetBuilderResponse.class, "bet-builder");
+        response.setModel(config.getModel());
+        return response;
+    }
 
-        Map<String, Object> requestBody = Map.of(
-                "model", config.getModel(),
-                "max_tokens", 6000,
-                "system", BET_BUILDER_SYSTEM_PROMPT,
-                "messages", List.of(
-                        Map.of("role", "user", "content", matchContext + "\n\n" + BET_BUILDER_RESPONSE_FORMAT)
-                )
-        );
+    /** Like Gemini's grounded call: Claude researches injuries, suspensions and form with web search. */
+    @Override
+    public StryktipsetProbabilitiesResponse estimateStryktipsetProbabilities(String matchContext) {
+        Answer answer = ask("pool-probabilities", AiPrompts.PROBABILITY_SYSTEM_PROMPT,
+                matchContext + "\n\n" + AiPrompts.PROBABILITY_RESPONSE_FORMAT, true);
+        StryktipsetProbabilitiesResponse response =
+                parse(answer.text(), StryktipsetProbabilitiesResponse.class, "pool-probabilities");
+        response.setSources(answer.sources());
+        response.setSearches((int) answer.searches());
+        return response;
+    }
 
-        try {
-            ClaudeResponse response = webClient.post()
-                    .uri("/messages")
-                    .bodyValue(requestBody)
-                    .exchangeToMono(clientResponse -> {
-                        if (clientResponse.statusCode().isError()) {
-                            return clientResponse.bodyToMono(String.class)
-                                    .doOnNext(body -> log.error("Claude API error ({}): {}", clientResponse.statusCode(), body))
-                                    .then(reactor.core.publisher.Mono.empty());
-                        }
-                        return clientResponse.bodyToMono(ClaudeResponse.class);
-                    })
-                    .block();
+    @Override
+    public PoolLessonsResponse reviewPoolOutcome(String outcomeContext) {
+        Answer answer = ask("pool-lessons", AiPrompts.LESSONS_SYSTEM_PROMPT,
+                outcomeContext + "\n\n" + AiPrompts.LESSONS_RESPONSE_FORMAT, false);
+        return parse(answer.text(), PoolLessonsResponse.class, "pool-lessons");
+    }
 
-            if (response != null && response.getContent() != null && !response.getContent().isEmpty()) {
-                String rawText = response.getContent().get(0).getText();
-                log.debug("Claude bet builder raw response: {}", rawText);
+    @Override
+    public RowReviewResponse reviewRowSelection(String selectionContext) {
+        Answer answer = ask("row-review", AiPrompts.ROW_REVIEW_SYSTEM_PROMPT,
+                selectionContext + "\n\n" + AiPrompts.ROW_REVIEW_RESPONSE_FORMAT, false);
+        return parse(answer.text(), RowReviewResponse.class, "row-review");
+    }
 
-                String jsonStr = extractJson(rawText);
-                BetBuilderResponse betResponse = objectMapper.readValue(jsonStr, BetBuilderResponse.class);
-                betResponse.setModel(config.getModel());
-                return betResponse;
+    // ==========================================
+    // Claude API call
+    // ==========================================
+
+    private record Answer(String text, List<String> sources, long searches) {}
+
+    /**
+     * One request (plus resumptions when a web-search turn pauses). Throws on API errors, refusals and empty
+     * answers, so the fallback wrapper can report what went wrong.
+     */
+    private Answer ask(String operation, String system, String user, boolean webSearch) {
+        log.info("Sending {} request to Claude (model={}, webSearch={})", operation, config.getModel(), webSearch);
+        List<MessageParam> messages = new ArrayList<>();
+        messages.add(MessageParam.ofUser(user));
+        List<String> sources = new ArrayList<>();
+        long searches = 0;
+        List<String> searchErrors = new ArrayList<>();
+
+        for (int turn = 0; ; turn++) {
+            MessageCreateParams.Builder params = MessageCreateParams.builder()
+                    .model(config.getModel())
+                    .maxTokens(config.getMaxTokens())
+                    .system(system)
+                    .outputConfig(OutputConfig.builder().effort(OutputConfig.Effort.of(config.getEffort())).build())
+                    .putAdditionalHeader("anthropic-beta", FALLBACK_BETA)
+                    .putAdditionalBodyProperty("fallbacks", JsonValue.from("default"))
+                    .messages(messages);
+            if (webSearch) {
+                params.addTool(WebSearchTool20260209.builder().maxUses(MAX_WEB_SEARCHES).build());
             }
+
+            Message message = client().messages().create(params.build());
+            logUsage(operation, message);
+            searches += message.usage().serverToolUse().map(ServerToolUsage::webSearchRequests).orElse(0L);
+
+            StringBuilder text = new StringBuilder();
+            for (ContentBlock block : message.content()) {
+                block.text().ifPresent(t -> text.append(t.text()));
+                block.webSearchToolResult().ifPresent(r -> {
+                    // Search errors come back as a result block (HTTP 200), not as an exception
+                    r.content().error().ifPresent(err -> searchErrors.add(err.errorCode().toString()));
+                    r.content().resultBlocks().ifPresent(results ->
+                            results.forEach(s -> sources.add(s.title() + " — " + s.url())));
+                });
+            }
+
+            StopReason stop = message.stopReason().orElse(null);
+            if (StopReason.PAUSE_TURN.equals(stop) && turn < MAX_CONTINUATIONS) {
+                // Server-side search loop paused: send the turn back unchanged so Claude continues it
+                messages.add(message.toParam());
+                continue;
+            }
+            if (StopReason.REFUSAL.equals(stop)) {
+                throw new IllegalStateException("Claude avböjde förfrågan (" + operation + ").");
+            }
+            if (StopReason.MAX_TOKENS.equals(stop)) {
+                log.warn("Claude {} answer hit max_tokens ({}) — JSON may be cut off", operation, config.getMaxTokens());
+            }
+            if (text.isEmpty()) {
+                throw new IllegalStateException("Claude gav inget textsvar (" + operation + ", stop_reason=" + stop + ").");
+            }
+            if (webSearch) {
+                List<String> distinct = sources.stream().distinct().toList();
+                log.info("Claude {} web search: {} searches, {} sources, errors={}, stop_reason={}",
+                        operation, searches, distinct.size(), searchErrors, stop);
+                if (searches == 0) {
+                    log.warn("Claude did not run any web search for {} — its answer rests on the odds and its "
+                            + "training data only", operation);
+                }
+                if (!searchErrors.isEmpty()) {
+                    log.warn("Claude web search returned errors for {}: {} (if 'unavailable' or similar persists, "
+                            + "check that web search is enabled for the organisation in the Claude Console)",
+                            operation, searchErrors);
+                }
+            }
+            log.debug("Claude {} raw response: {}", operation, text);
+            return new Answer(text.toString(), sources.stream().distinct().toList(), searches);
+        }
+    }
+
+    private AnthropicClient client() {
+        if (!isConfigured()) {
+            throw new IllegalStateException(
+                    "CLAUDE_API_KEY är inte satt. Lägg till den som miljövariabel där backenden körs och starta om.");
+        }
+        if (client == null) {
+            synchronized (this) {
+                if (client == null) {
+                    client = AnthropicOkHttpClient.builder()
+                            .apiKey(config.getApiKey())
+                            .maxRetries(2) // 408/409/429/5xx and connection errors
+                            .timeout(Duration.ofMinutes(10))
+                            .build();
+                }
+            }
+        }
+        return client;
+    }
+
+    private void logUsage(String operation, Message message) {
+        var u = message.usage();
+        // Cache writes and reads are billed as input too (at different rates; counted at the base rate here)
+        long input = u.inputTokens() + u.cacheCreationInputTokens().orElse(0L) + u.cacheReadInputTokens().orElse(0L);
+        usageTracker.record("claude", config.getModel(), operation, input, u.outputTokens(),
+                config.getPriceInputPerMtok(), config.getPriceOutputPerMtok());
+    }
+
+    private <T> T parse(String text, Class<T> type, String operation) {
+        try {
+            return objectMapper.readValue(extractJson(text), type);
         } catch (Exception e) {
-            log.error("Failed to get bet builder analysis from Claude", e);
+            log.error("Failed to parse Claude {} response. Raw: {}", operation, text, e);
+            throw new IllegalStateException("Claude svarade inte med giltig JSON (" + operation + ").", e);
         }
-        return null;
     }
 
-    private String extractJson(String text) {
-        // Remove ```json ... ``` wrapper if present
-        String cleaned = text.trim();
-        if (cleaned.startsWith("```json")) {
-            cleaned = cleaned.substring(7);
-        } else if (cleaned.startsWith("```")) {
-            cleaned = cleaned.substring(3);
-        }
-        if (cleaned.endsWith("```")) {
-            cleaned = cleaned.substring(0, cleaned.length() - 3);
-        }
-        return cleaned.trim();
-    }
-
-    // ==========================================
-    // Claude API Response DTOs
-    // ==========================================
-    @Data
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class ClaudeResponse {
-        private String id;
-        private String type;
-        private String role;
-        private List<ContentBlock> content;
-        private String model;
-        @JsonProperty("stop_reason")
-        private String stopReason;
-    }
-
-    @Data
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class ContentBlock {
-        private String type;
-        private String text;
+    /** Outermost JSON object in the text — tolerates ```json fences and text around it. */
+    private static String extractJson(String text) {
+        int start = text.indexOf('{');
+        int end = text.lastIndexOf('}');
+        return start != -1 && end > start ? text.substring(start, end + 1) : text.trim();
     }
 
     // ==========================================
@@ -275,6 +321,94 @@ public class ClaudeAIClient implements AIClient {
         private String reasoning;
     }
 
+    /** AI review of a computed row selection. */
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class RowReviewResponse {
+        /** "STARK" | "OK" | "SVAG" — overall verdict on the selection. */
+        private String verdict;
+        /** 2-4 sentence overall conclusion, in Swedish. */
+        private String summary;
+        private List<RowReviewFinding> findings;
+    }
+
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class RowReviewFinding {
+        /** Match 1-13, or null for a finding about the whole selection. */
+        @JsonProperty("event_number")
+        private Integer eventNumber;
+        /** "HIGH" | "MEDIUM" | "LOW" */
+        private String severity;
+        private String title;
+        private String detail;
+        private RowReviewSuggestion suggestion;
+    }
+
+    /**
+     * Concrete change the user can apply with one click.
+     * type: SET_PROBABILITIES (probabilities = 1/X/2 percent), ADD_SPIKE / REMOVE_SPIKE (sign),
+     * SET_MIN_PAYOUT / SET_ROWS (value), or NONE.
+     */
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class RowReviewSuggestion {
+        private String type;
+        @JsonProperty("event_number")
+        private Integer eventNumber;
+        private String sign;
+        private List<Double> probabilities;
+        private Long value;
+        /** Short button label, e.g. "Sätt 55/30/15 i match 4". */
+        private String label;
+    }
+
+    /** The AI's post-mortem of a played pool draw. */
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class PoolLessonsResponse {
+        private String summary;
+        @JsonProperty("what_went_well")
+        private List<String> whatWentWell;
+        @JsonProperty("what_went_wrong")
+        private List<String> whatWentWrong;
+        /** Reusable rules for later draws. */
+        private List<String> lessons;
+    }
+
+    /** AI probability estimate for all 13 matches (used to adjust odds-based row probabilities). */
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class StryktipsetProbabilitiesResponse {
+        private List<MatchProbability> matches;
+        /** Overall plan for playing the draw to win big (Swedish). */
+        @JsonProperty("big_win_plan")
+        private String bigWinPlan;
+        /** Web searches the model ran (set by the client, not parsed). */
+        private transient Integer searches;
+        /** Web sources the model used (from Gemini grounding metadata), "title — url". */
+        private transient List<String> sources;
+    }
+
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class MatchProbability {
+        @JsonProperty("event_number")
+        private Integer eventNumber;
+        private Double p1;
+        private Double px;
+        private Double p2;
+        private String reasoning;
+        @JsonProperty("key_factors")
+        private List<String> keyFactors;
+        /** Signs worth playing when aiming for a big win (0-2 of "1", "X", "2"). */
+        @JsonProperty("value_signs")
+        private List<String> valueSigns;
+        /** Why, in one sentence (Swedish). */
+        @JsonProperty("value_note")
+        private String valueNote;
+    }
+
     // ==========================================
     // Bet Builder DTOs
     // ==========================================
@@ -329,138 +463,4 @@ public class ClaudeAIClient implements AIClient {
         private String valueRating; // "HIGH", "MEDIUM", "LOW"
         private String reasoning;
     }
-
-    // ==========================================
-    // Prompts
-    // ==========================================
-    private static final String SYSTEM_PROMPT = """
-            You are an expert football match analyst. Your job is to analyze upcoming football matches
-            and provide data-driven predictions. You will be given team statistics, form, head-to-head
-            records, and league context. Provide your analysis as structured JSON only.
-            
-            Be objective and base predictions on the statistical data provided. Include confidence
-            levels (0.0 to 1.0) that honestly reflect the certainty of each prediction.
-            Always provide brief but insightful reasoning for each prediction.
-            """;
-
-    private static final String RESPONSE_FORMAT_INSTRUCTIONS = """
-            Respond ONLY with valid JSON in this exact structure (no markdown, no extra text):
-            {
-              "match_result": {
-                "prediction": "1 or X or 2 — use '1,X' or 'X,2' or '1,2' if genuinely uncertain between two outcomes",
-                "confidence": 0.0-1.0,
-                "reasoning": "brief explanation"
-              },
-              "btts": {
-                "prediction": true or false,
-                "confidence": 0.0-1.0,
-                "reasoning": "brief explanation"
-              },
-              "more_goals_2nd_half": {
-                "prediction": true or false,
-                "confidence": 0.0-1.0,
-                "reasoning": "brief explanation"
-              },
-              "most_shots_on_goal": {
-                "prediction": "HOME or AWAY",
-                "reasoning": "brief explanation"
-              },
-              "most_yellow_cards": {
-                "prediction": "HOME or AWAY",
-                "reasoning": "brief explanation"
-              },
-              "most_corners": {
-                "prediction": "HOME or AWAY",
-                "reasoning": "brief explanation"
-              },
-              "data_basis": "one or two sentences summarising the key statistics and data used for all predictions (form, H2H, league position, etc.)"
-            }
-            """;
-
-    private static final String BET_BUILDER_SYSTEM_PROMPT = """
-            You are an expert football bet builder analyst. Your task is to analyze a set of upcoming
-            football matches and build a 4-match accumulator coupon using bet builder selections.
-
-            For each match provided, you must suggest up to 3 bet builder options. Each option is a
-            combination of individual markets (e.g. "Home Win + BTTS + Over 2.5 Goals") that together
-            produce an estimated combined odds of approximately 8-12 (target ~10).
-
-            Valid individual selections and their approximate base odds:
-            - HOME_WIN (~1.5-3.5), DRAW (~3-4), AWAY_WIN (~1.5-3.5)
-            - BTTS_YES (~1.8-2.2), BTTS_NO (~1.6-2.0)
-            - OVER_2_5 (~1.8-2.2), UNDER_2_5 (~1.6-2.0)
-            - OVER_3_5 (~2.5-3.5), UNDER_3_5 (~1.3-1.6)
-            - FIRST_HALF_OVER_1_5 (~2.0-3.0)
-            - HOME_TO_SCORE (~1.3-1.6), AWAY_TO_SCORE (~1.4-1.8)
-            - WIN_TO_NIL_HOME (~2.5-4.0), WIN_TO_NIL_AWAY (~3.0-5.0)
-
-            After generating options for all matches, SELECT the best 4 matches for the coupon.
-            Pick matches where the predictions are most confident and the combined odds across the
-            4 recommended options would make an attractive accumulator.
-
-            Base your predictions on the team form, statistics, and head-to-head data provided.
-            Be realistic — only suggest options where the statistical data supports the prediction.
-            """;
-
-    private static final String BET_BUILDER_RESPONSE_FORMAT = """
-            Respond ONLY with valid JSON in this exact structure (no markdown, no extra text):
-            {
-              "selected_matches": [
-                {
-                  "match_id": <number>,
-                  "bet_options": [
-                    {
-                      "description": "Home Win + BTTS + Over 2.5",
-                      "selections": ["HOME_WIN", "BTTS_YES", "OVER_2_5"],
-                      "estimated_odds": 9.5,
-                      "confidence": 0.65,
-                      "reasoning": "brief statistical reasoning"
-                    }
-                  ],
-                  "recommended_option": 0
-                }
-              ],
-              "overall_reasoning": "brief explanation of why these 4 matches were selected"
-            }
-
-            Rules:
-            - Include exactly 4 matches in selected_matches (the best 4 from the submitted list).
-            - Each match must have 1 to 3 bet_options.
-            - estimated_odds for each option should be in the range 7-13, targeting ~10.
-            - recommended_option is the 0-based index of the bet_option you recommend most.
-            - selections must use only the valid selection identifiers listed above.
-            - match_id must exactly match the IDs provided in the input.
-            """;
-
-    private static final String STRYKTIPSET_SYSTEM_PROMPT = """
-            You are an expert football match analyst specializing in the Swedish Stryktipset betting game.
-            You will be given 13 football matches with odds and "Svenska Folket" (public betting distribution).
-            For each match, predict the outcome: "1" (home win), "X" (draw), or "2" (away win).
-
-            Use the odds and public distribution as signals. Lower odds indicate the bookmaker's favorite.
-            Look for value — matches where the public is heavily biased one way but odds suggest otherwise.
-            Consider that draws are often undervalued by the public. Be objective and data-driven.
-            Include confidence levels (0.0 to 1.0) and brief reasoning for each prediction.
-            """;
-
-    private static final String STRYKTIPSET_RESPONSE_FORMAT = """
-            Respond ONLY with valid JSON in this exact structure (no markdown, no extra text):
-            {
-              "predictions": [
-                {
-                  "event_number": 1,
-                  "prediction": "1 or X or 2",
-                  "confidence": 0.0-1.0,
-                  "reasoning": "brief explanation"
-                },
-                {
-                  "event_number": 2,
-                  "prediction": "1 or X or 2",
-                  "confidence": 0.0-1.0,
-                  "reasoning": "brief explanation"
-                }
-              ]
-            }
-            Include all 13 matches in the predictions array, ordered by event_number (1-13).
-            """;
 }

@@ -24,6 +24,16 @@ public class GlobalExceptionHandler {
         ));
     }
 
+    @ExceptionHandler(com.footballanalyzer.integration.gemini.GeminiApiException.class)
+    public ResponseEntity<Map<String, Object>> handleGemini(com.footballanalyzer.integration.gemini.GeminiApiException e) {
+        HttpStatus status = e.getStatus() == 429 ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.BAD_GATEWAY;
+        return ResponseEntity.status(status).body(Map.of(
+                "error", "Gemini API error",
+                "message", e.getMessage(),
+                "timestamp", LocalDateTime.now().toString()
+        ));
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, Object>> handleBadRequest(IllegalArgumentException e) {
         return ResponseEntity.badRequest().body(Map.of(

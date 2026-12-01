@@ -5,7 +5,7 @@ spring:
   application:
     name: football-analyzer
   datasource:
-    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/football_analyzer}
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5433/football_analyzer}
     username: ${PGUSER:${POSTGRES_USER:${DB_USERNAME:postgres}}}
     password: ${PGPASSWORD:${POSTGRES_PASSWORD:${DB_PASSWORD:postgres}}}
     driver-class-name: org.postgresql.Driver
@@ -17,18 +17,22 @@ spring:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
         format_sql: true
-    defer-datasource-initialization: true
-  sql:
-    init:
-      mode: always
-      continue-on-error: true
+  # Schema is managed by Flyway (db/migration). Databases created by the old schema.sql are baselined at V1.
+  flyway:
+    baseline-on-migrate: true
+    baseline-version: 1
+  # Stryktipset agent providers: 'live' (this week's real coupon from Svenska Spel). For the example round
+  # without API keys, start with SPRING_PROFILES_ACTIVE=mock.
+  profiles:
+    default: live
 
 
 # Football-Data.org Configuration
 football-data:
   base-url: https://api.football-data.org/v4
   api-key: ${FOOTBALL_DATA_API_KEY}
-  current-season: 2025
+  # Year the season starts (2026 = 2026/27). football-data always returns the running season.
+  current-season: ${FOOTBALL_SEASON:2026}
   current-matchday: 28
   competitions:
     premier-league: PL
@@ -37,23 +41,100 @@ football-data:
     la-liga: PD
     championship: ELC
 
+# The Odds API (https://the-odds-api.com) — bookmaker odds for league matches. Off when ODDS_API_KEY is unset.
+# Each sync costs 1 credit per market per region per league (h2h + totals × 5 leagues = 10 with one region).
+odds-api:
+  api-key: ${ODDS_API_KEY:}
+  regions: ${ODDS_API_REGIONS:eu}
+  # BTTS is only offered per match (1 credit per match), so it is off unless enabled
+  btts-enabled: ${ODDS_API_BTTS:false}
+
 # Claude AI Configuration
+# Fallback AI: used only when Gemini fails (quota, errors, unparseable answer). Off when CLAUDE_API_KEY is unset.
 claude:
-  api-key: ${CLAUDE_API_KEY}
-  base-url: https://api.anthropic.com/v1
-  model: claude-sonnet-4-5-20250929
-  max-tokens: 2000
+  api-key: ${CLAUDE_API_KEY:}
+  model: ${CLAUDE_MODEL:claude-sonnet-5-5}
+  # Includes Claude's thinking, which is always on for this model
+  max-tokens: 16000
+  # low | medium | high | xhigh | max
+  effort: ${CLAUDE_EFFORT:medium}
+  # USD per million tokens, only used to log estimated cost (claude-sonnet-5-5 list price)
+  price-input-per-mtok: 2.0
+  price-output-per-mtok: 10.0
 
 # Gemini AI Configuration
 gemini:
   api-key: ${GEMINI_API_KEY}
   base-url: https://generativelanguage.googleapis.com
-  model: gemini-2.5-flash
+  # Override with GEMINI_MODEL when Google retires a model ("no longer available" 404)
+  model: ${GEMINI_MODEL:gemini-3.8-flash}
   max-tokens: 4000
+  # USD per million tokens, only used to log estimated cost. Set from Google's price list for the model
+  # in use; left empty, only token counts are logged.
+  price-input-per-mtok: ${GEMINI_PRICE_INPUT_PER_MTOK:}
+  price-output-per-mtok: ${GEMINI_PRICE_OUTPUT_PER_MTOK:}
 
 # Stryktipset (Svenska Spel) Configuration
 stryktipset:
   base-url: https://api.spela.svenskaspel.se
+
+# Stryktipset agent (MATCHIQ): weekly analysis and system for Stryktipset. Never places bets.
+matchiq:
+  agent:
+    # Falls back to CLAUDE_API_KEY so one key serves the whole app
+    api-key: ${ANTHROPIC_API_KEY:${CLAUDE_API_KEY:}}
+    model: ${MATCHIQ_AGENT_MODEL:claude-sonnet-5-5}
+    max-tokens: 8000
+    # low | medium | high | xhigh | max
+    effort: ${MATCHIQ_AGENT_EFFORT:low}
+    max-tool-calls: 80
+    max-cost-usd: ${MATCHIQ_AGENT_MAX_COST_USD:0.5}
+    # USD per million tokens (claude-sonnet-5-5 list price), used for the cost cap
+    price-input-per-mtok: 2.0
+    price-output-per-mtok: 10.0
+    # Per product. budget-sek = rows in the reduced coupon (1 kr per row). The agent picks the payout floor (min
+    # estimated 13-rätt payout per row) within min/max. default-net-sale-sek = turnover assumed without history.
+    products:
+      stryktipset:
+        budget-sek: 512
+        min-payout-floor: 50000
+        max-payout-floor: 1000000
+        default-net-sale-sek: 25000000
+        # Friday analysis, Saturday check, Sunday settlement
+        cron:
+          full: ${MATCHIQ_AGENT_CRON_FULL:0 0 21 * * FRI}
+          check: ${MATCHIQ_AGENT_CRON_CHECK:0 0 12 * * SAT}
+          settle: ${MATCHIQ_AGENT_CRON_SETTLE:0 0 10 * * SUN}
+      # Weekend round only (spelstopp Sunday 14.59–17.59); midweek rounds are skipped. ~7 Mkr turnover on average.
+      europatipset:
+        budget-sek: 192
+        min-payout-floor: 15000
+        max-payout-floor: 300000
+        default-net-sale-sek: 7000000
+        # Saturday analysis, Sunday check, Monday settlement
+        cron:
+          full: ${MATCHIQ_EUROPA_CRON_FULL:0 0 18 * * SAT}
+          check: ${MATCHIQ_EUROPA_CRON_CHECK:0 0 11 * * SUN}
+          settle: ${MATCHIQ_EUROPA_CRON_SETTLE:0 0 10 * * MON}
+    # Post-mortems of this many recent rounds are shown to the agent
+    lesson-rounds: 6
+    max-adjustment-pp: 5
+    streck-move-threshold-pp: 5
+    # Without an API key: run a scripted, simulated agent (true in the mock profile) instead of failing
+    allow-simulated-llm: false
+    # Claude's web search, used only when get_team_news has no data (e.g. no API_FOOTBALL_KEY).
+    # About 0.01 USD per search, counted towards max-cost-usd.
+    web-search:
+      enabled: ${MATCHIQ_AGENT_WEB_SEARCH:true}
+      max-uses-per-turn: 8
+      # Per run, separate from max-tool-calls; the search tool is withdrawn once reached
+      max-per-run: 20
+      price-per-search-usd: 0.01
+  # API-Football (injuries and suspensions) for the live profile. Off when unset.
+  api-football:
+    api-key: ${API_FOOTBALL_KEY:}
+    base-url: https://v3.football.api-sports.io
+    season: ${FOOTBALL_SEASON:2026}
 
 # CORS
 app:

@@ -15,4 +15,9 @@ public class FootballDataConfig {
     private Integer currentSeason;
     private Integer currentMatchday;
     private Map<String, String> competitions; // name → code (PL, SA, BL1, PD, ELC)
+
+    /** 1 July of the season's first year: matches before this belong to an earlier season. */
+    public java.time.LocalDateTime seasonStart() {
+        return java.time.LocalDate.of(currentSeason, 7, 1).atStartOfDay();
+    }
 }

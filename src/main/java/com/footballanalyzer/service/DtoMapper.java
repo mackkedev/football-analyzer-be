@@ -20,6 +20,29 @@ public class DtoMapper {
                 .build();
     }
 
+    public com.footballanalyzer.model.dto.Dtos.TeamFormDto toTeamFormDto(com.footballanalyzer.model.entity.TeamForm f) {
+        int w = f.getWins() != null ? f.getWins() : 0;
+        int d = f.getDraws() != null ? f.getDraws() : 0;
+        int gf = f.getGoalsScored() != null ? f.getGoalsScored() : 0;
+        int ga = f.getGoalsConceded() != null ? f.getGoalsConceded() : 0;
+        return com.footballanalyzer.model.dto.Dtos.TeamFormDto.builder()
+                .team(toTeamDto(f.getTeam()))
+                .position(f.getLeaguePosition())
+                .played(f.getMatchesPlayed())
+                .wins(w).draws(d).losses(f.getLosses())
+                .goalsScored(gf).goalsConceded(ga).goalDifference(gf - ga)
+                .points(3 * w + d)
+                .avgGoalsScored(f.getAvgGoalsScored()).avgGoalsConceded(f.getAvgGoalsConceded())
+                .homeWins(f.getHomeWins()).homeDraws(f.getHomeDraws()).homeLosses(f.getHomeLosses())
+                .awayWins(f.getAwayWins()).awayDraws(f.getAwayDraws()).awayLosses(f.getAwayLosses())
+                .last5Form(f.getLast5Form())
+                .bttsPct(f.getBttsPercentage())
+                .over25Pct(f.getOver25Percentage())
+                .moreGoals2ndHalfPct(f.getMoreGoals2ndHalfPct())
+                .updatedAt(f.getUpdatedAt())
+                .build();
+    }
+
     public TeamDto toTeamDto(Team team) {
         return TeamDto.builder()
                 .id(team.getId())
@@ -48,7 +71,20 @@ public class DtoMapper {
         if (match.getAnalysis() != null) {
             dto.setAnalysis(toAnalysisSummaryDto(match.getAnalysis()));
         }
+        if (match.getOdds() != null) {
+            dto.setOdds(toMatchOddsDto(match.getOdds()));
+        }
         return dto;
+    }
+
+    public MatchOddsDto toMatchOddsDto(MatchOdds o) {
+        return MatchOddsDto.builder()
+                .home(o.getHomeWin()).draw(o.getDraw()).away(o.getAwayWin())
+                .over25(o.getOver25()).under25(o.getUnder25())
+                .bttsYes(o.getBttsYes()).bttsNo(o.getBttsNo())
+                .bookmakers(o.getBookmakers())
+                .updatedAt(o.getUpdatedAt())
+                .build();
     }
 
     public MatchResultDto toMatchResultDto(MatchResult result) {
@@ -108,6 +144,7 @@ public class DtoMapper {
     public StryktipsetDrawDto toStryktipsetDrawDto(StryktipsetDraw draw) {
         return StryktipsetDrawDto.builder()
                 .id(draw.getId())
+                .product(draw.getProduct())
                 .drawNumber(draw.getDrawNumber())
                 .drawState(draw.getDrawState())
                 .regCloseTime(draw.getRegCloseTime())

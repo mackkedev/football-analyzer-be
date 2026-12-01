@@ -12,4 +12,8 @@ public class GeminiAIConfig {
     private String baseUrl;
     private String model;
     private Integer maxTokens;
+    /** USD per million input tokens, for cost logging (null = unknown). */
+    private Double priceInputPerMtok;
+    /** USD per million output tokens (thinking tokens count as output), for cost logging. */
+    private Double priceOutputPerMtok;
 }

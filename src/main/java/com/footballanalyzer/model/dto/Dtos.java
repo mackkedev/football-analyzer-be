@@ -29,6 +29,37 @@ public class Dtos {
         private String logoUrl;
     }
 
+    /** One row of a league table: standings plus home/away split and form. */
+    @Data @Builder @NoArgsConstructor @AllArgsConstructor
+    public static class TeamFormDto {
+        private TeamDto team;
+        private Integer position;
+        private Integer played;
+        private Integer wins;
+        private Integer draws;
+        private Integer losses;
+        private Integer goalsScored;
+        private Integer goalsConceded;
+        private Integer goalDifference;
+        private Integer points;
+        private BigDecimal avgGoalsScored;
+        private BigDecimal avgGoalsConceded;
+        private Integer homeWins;
+        private Integer homeDraws;
+        private Integer homeLosses;
+        private Integer awayWins;
+        private Integer awayDraws;
+        private Integer awayLosses;
+        /** Last five results as stored by the team form sync, e.g. "WWDLW". */
+        private String last5Form;
+        /** Share of this season's matches (0–100) with both teams scoring / over 2.5 goals / more goals after
+         *  half-time. Null when no results are stored. */
+        private BigDecimal bttsPct;
+        private BigDecimal over25Pct;
+        private BigDecimal moreGoals2ndHalfPct;
+        private LocalDateTime updatedAt;
+    }
+
     // ==========================================
     // Match DTOs
     // ==========================================
@@ -43,6 +74,50 @@ public class Dtos {
         private String status;
         private MatchResultDto result;
         private AnalysisSummaryDto analysis;
+        /** Bookmaker odds (median across bookmakers), null when none have been synced. */
+        private MatchOddsDto odds;
+    }
+
+    /** Decimal odds per outcome; a market the bookmakers don't offer is null. */
+    @Data @Builder @NoArgsConstructor @AllArgsConstructor
+    public static class MatchOddsDto {
+        private BigDecimal home;
+        private BigDecimal draw;
+        private BigDecimal away;
+        private BigDecimal over25;
+        private BigDecimal under25;
+        private BigDecimal bttsYes;
+        private BigDecimal bttsNo;
+        private Integer bookmakers;
+        private LocalDateTime updatedAt;
+    }
+
+    /**
+     * Past meetings of a match's teams, seen from this match's home team (whatever the venue was).
+     * numberOfMatches 0 = none known. source "db" = our stored results (all fields), "api" = football-data's
+     * summary (no BTTS/over 2.5 counts and no list of meetings).
+     */
+    @Data @Builder @NoArgsConstructor @AllArgsConstructor
+    public static class HeadToHeadDto {
+        private Integer numberOfMatches;
+        private Integer homeWins;
+        private Integer draws;
+        private Integer homeLosses;
+        private Double goalsPerMatch;
+        private Integer bttsCount;
+        private Integer over25Count;
+        private String source;
+        private java.util.List<MeetingDto> meetings;
+    }
+
+    /** One past meeting, most recent first in HeadToHeadDto.meetings. */
+    @Data @Builder @NoArgsConstructor @AllArgsConstructor
+    public static class MeetingDto {
+        private LocalDateTime kickoffTime;
+        private String homeTeam;
+        private String awayTeam;
+        private Integer homeGoals;
+        private Integer awayGoals;
     }
 
     @Data @Builder @NoArgsConstructor @AllArgsConstructor
@@ -184,6 +259,7 @@ public class Dtos {
     // ==========================================
     @Data @Builder @NoArgsConstructor @AllArgsConstructor
     public static class StryktipsetDrawDto {
+        private String product;
         private Long id;
         private Integer drawNumber;
         private String drawState;

@@ -18,4 +18,9 @@ public interface StryktipsetEventRepository extends JpaRepository<StryktipsetEve
 
     @Query("SELECT e FROM StryktipsetEvent e WHERE e.draw.id = :drawId AND e.couponSigns IS NULL ORDER BY e.eventNumber ASC")
     List<StryktipsetEvent> findByDrawIdWithoutCoupon(@Param("drawId") Long drawId);
+
+    /** Settled matches with Svenska Folket of a product's closed draws: what the public bias is computed from. */
+    @Query("SELECT e FROM StryktipsetEvent e WHERE e.draw.product = :product AND e.draw.drawState <> 'Open' "
+            + "AND e.actualResult IS NOT NULL AND e.sf1 IS NOT NULL AND e.sfX IS NOT NULL AND e.sf2 IS NOT NULL")
+    List<StryktipsetEvent> findSettledWithStreck(@Param("product") String product);
 }

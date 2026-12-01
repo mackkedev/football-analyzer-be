@@ -4,6 +4,8 @@ import com.footballanalyzer.service.AccuracyService;
 import com.footballanalyzer.service.AnalysisService;
 import com.footballanalyzer.service.FixtureService;
 import com.footballanalyzer.service.ResultService;
+import com.footballanalyzer.service.StryktipsetService;
+import com.footballanalyzer.integration.svenskaspel.TipsProduct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -18,6 +20,49 @@ public class WeeklyScheduler {
     private final AnalysisService analysisService;
     private final ResultService resultService;
     private final AccuracyService accuracyService;
+    private final StryktipsetService stryktipsetService;
+    private final com.footballanalyzer.service.pool.PoolLearningService poolLearningService;
+    private final com.footballanalyzer.service.odds.OddsService oddsService;
+    private final com.footballanalyzer.config.OddsApiConfig oddsApiConfig;
+
+    /**
+     * Friday 09:00 UTC (after the fixtures) and Saturday 08:00 UTC (fresher prices before kick-off) — bookmaker odds
+     * for the weekend's league matches. Skipped when no ODDS_API_KEY is set.
+     */
+    @Scheduled(cron = "0 0 9 * * FRI", zone = "UTC")
+    @Scheduled(cron = "0 0 8 * * SAT", zone = "UTC")
+    public void syncOdds() {
+        if (!oddsApiConfig.isEnabled()) return;
+        try {
+            var result = oddsService.syncOdds();
+            log.info("Scheduled odds sync complete: {} matched, {} credits left", result.matched(),
+                    result.requestsRemaining());
+        } catch (Exception e) {
+            log.error("Scheduled odds sync failed: {}", e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Every hour at :05 — sync the open Stryktipset/Europatipset draws from Svenska Spel.
+     * Picks up the new coupon as soon as it opens and keeps odds / Svenska Folket fresh until close.
+     */
+    @Scheduled(cron = "0 5 * * * *", zone = "Europe/Stockholm")
+    public void syncTipsDraws() {
+        for (String product : new String[]{TipsProduct.STRYKTIPSET, TipsProduct.EUROPATIPSET}) {
+            try {
+                int synced = stryktipsetService.syncCoupon(product);
+                log.info("Scheduled {} sync complete: {} events synced", product, synced);
+            } catch (Exception e) {
+                log.error("Scheduled {} sync failed", product, e);
+            }
+            try {
+                // Played draws with saved AI runs: score them and write the AI's post-mortem (once per draw)
+                poolLearningService.learn(product);
+            } catch (Exception e) {
+                log.error("Scheduled {} learning failed", product, e);
+            }
+        }
+    }
 
     /**
      * Friday 08:00 UTC — Fetch upcoming weekend fixtures for all leagues.

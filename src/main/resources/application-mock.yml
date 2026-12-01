@@ -1,0 +1,5 @@
+# Local default: the Stryktipset agent runs on an example round and, without an API key, a simulated LLM.
+# The rest of the app (Svenska Spel sync, odds, analyses) is unaffected.
+matchiq:
+  agent:
+    allow-simulated-llm: true

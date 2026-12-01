@@ -135,9 +135,17 @@ public class PromptBuilder {
         sb.append(String.format("Goals: Scored %d (avg %.2f) | Conceded %d (avg %.2f)\n",
                 form.getGoalsScored(), orZeroDecimal(form.getAvgGoalsScored()),
                 form.getGoalsConceded(), orZeroDecimal(form.getAvgGoalsConceded())));
-        sb.append(String.format("BTTS: %.0f%%\n", orZeroDecimal(form.getBttsPercentage())));
-        sb.append(String.format("Over 2.5: %.0f%%\n", orZeroDecimal(form.getOver25Percentage())));
-        sb.append(String.format("More goals 2nd half: %.0f%%\n", orZeroDecimal(form.getMoreGoals2ndHalfPct())));
+        // Computed from this season's stored results; missing until Sync Fixtures + Sync Team Form have run.
+        // Left out rather than sent as 0 %, which the model would read as "never happens".
+        if (form.getBttsPercentage() != null) {
+            sb.append(String.format("BTTS (this season): %.0f%%\n", form.getBttsPercentage().doubleValue()));
+        }
+        if (form.getOver25Percentage() != null) {
+            sb.append(String.format("Over 2.5 goals (this season): %.0f%%\n", form.getOver25Percentage().doubleValue()));
+        }
+        if (form.getMoreGoals2ndHalfPct() != null) {
+            sb.append(String.format("More goals in 2nd half (this season): %.0f%%\n", form.getMoreGoals2ndHalfPct().doubleValue()));
+        }
         // Note: corners and cards stats may be zero if not tracked by the data provider
         if (isNonZero(form.getAvgCornersFor()) || isNonZero(form.getAvgCornersAgainst())) {
             sb.append(String.format("Corners: For avg %.1f | Against avg %.1f\n",

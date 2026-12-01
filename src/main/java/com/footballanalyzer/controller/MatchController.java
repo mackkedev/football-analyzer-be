@@ -23,6 +23,15 @@ public class MatchController {
 
     private final MatchRepository matchRepository;
     private final DtoMapper mapper;
+    private final com.footballanalyzer.service.HeadToHeadService headToHeadService;
+
+    /** Past meetings of the match's teams, seen from the home team (football-data, cached). */
+    @GetMapping("/{id}/h2h")
+    public ResponseEntity<HeadToHeadDto> getHeadToHead(@PathVariable Long id) {
+        return headToHeadService.forMatch(id)
+                .map(ResponseEntity::ok)
+                .orElse(ResponseEntity.notFound().build());
+    }
 
     /**
      * Get all matches for the upcoming weekend, grouped by league.

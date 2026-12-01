@@ -25,13 +25,10 @@ public class WebConfig implements WebMvcConfigurer {
     }
 
     @Bean
-    @Qualifier("claudeWebClient")
-    public WebClient claudeWebClient(ClaudeAIConfig config) {
+    @Qualifier("oddsApiWebClient")
+    public WebClient oddsApiWebClient(OddsApiConfig config) {
         return WebClient.builder()
                 .baseUrl(config.getBaseUrl())
-                .defaultHeader("x-api-key", config.getApiKey())
-                .defaultHeader("anthropic-version", "2023-06-01")
-                .defaultHeader("Content-Type", "application/json")
                 .codecs(configurer -> configurer.defaultCodecs().maxInMemorySize(5 * 1024 * 1024))
                 .build();
     }

@@ -68,6 +68,21 @@ public class FootballDataClient {
     }
 
     /**
+     * All matches of an earlier season (e.g. 2025 = 2025/26). Unlike {@link #getAllMatches} an API error is thrown,
+     * so the caller can tell "no access to that season" (403) apart from an empty answer.
+     * GET /v4/competitions/{code}/matches?season=YYYY
+     */
+    public MatchesResponse getSeasonMatches(String competitionCode, int season) {
+        log.info("Fetching season {} matches for competition={}", season, competitionCode);
+        rateLimitDelay();
+        return webClient.get()
+                .uri(b -> b.path("/competitions/{code}/matches").queryParam("season", season).build(competitionCode))
+                .retrieve()
+                .bodyToMono(MatchesResponse.class)
+                .block();
+    }
+
+    /**
      * Get matches for a competition filtered by status.
      * GET /v4/competitions/{code}/matches?status=FINISHED
      */

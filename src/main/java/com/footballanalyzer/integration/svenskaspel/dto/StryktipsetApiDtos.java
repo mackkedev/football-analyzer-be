@@ -29,6 +29,16 @@ public class StryktipsetApiDtos {
 
         @JsonProperty("drawEvents")
         private List<DrawEvent> drawEvents;
+
+        @JsonProperty("currentNetSale")
+        private String currentNetSale; // Swedish decimal, e.g. "998841,00"
+    }
+
+    /** Response of GET /draw/1/{product}/draws/{drawNumber} */
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class SingleDrawResponse {
+        private Draw draw;
     }
 
     @Data
@@ -36,6 +46,12 @@ public class StryktipsetApiDtos {
     public static class DrawEvent {
         @JsonProperty("eventNumber")
         private Integer eventNumber;
+
+        @JsonProperty("eventDescription")
+        private String eventDescription; // e.g. "Man Utd - Aston V" (fallback when match is missing)
+
+        @JsonProperty("startOdds")
+        private Odds startOdds; // opening odds, still present after the draw closes
 
         @JsonProperty("match")
         private MatchInfo match;
@@ -134,5 +150,50 @@ public class StryktipsetApiDtos {
 
         @JsonProperty("two")
         private String two;
+    }
+
+    // ==========================================
+    // Result: GET /draw/1/{product}/draws/{drawNumber}/result
+    // ==========================================
+
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class ResultResponse {
+        private DrawResult result;
+    }
+
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class DrawResult {
+        private Integer drawNumber;
+        private Boolean cancelled;
+        private String currentNetSale;
+        private List<ResultEvent> events;
+        private List<Distribution> distribution;
+    }
+
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class ResultEvent {
+        private Integer eventNumber;
+        private String outcome; // "1", "X", "2"
+        private Boolean cancelled;
+        private Score outcomeScore;
+    }
+
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class Score {
+        private Integer home;
+        private Integer away;
+    }
+
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class Distribution {
+        private Integer winDiv;   // 0 = 13 rätt, 1 = 12, 2 = 11, 3 = 10
+        private Integer winners;
+        private String amount;    // payout per winning row, Swedish decimal
+        private String name;      // "13 rätt"
     }
 }

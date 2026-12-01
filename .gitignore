@@ -1,0 +1,18 @@
+# Build output
+target/
+
+# IDE (workspace.xml holds run configurations with API keys)
+.idea/
+*.iml
+.vscode/
+
+# Local env files
+.env
+.env.*
+
+# Windows artefact from a "> nul" redirect in Git Bash
+nul
+
+# OS
+.DS_Store
+Thumbs.db

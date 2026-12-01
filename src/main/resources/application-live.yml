@@ -1,0 +1,5 @@
+# Real data for the Stryktipset agent: Svenska Spel (coupon, streck, odds, results),
+# API-Football (injuries, if API_FOOTBALL_KEY is set) and team form from football-data.org.
+matchiq:
+  agent:
+    allow-simulated-llm: false

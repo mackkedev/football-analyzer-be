@@ -11,8 +11,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.footballanalyzer.integration.footballdata.dto.FootballDataDtos;
+
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -24,20 +30,48 @@ public class ResultService {
     private final MatchResultRepository matchResultRepository;
 
     /**
-     * Fetch results for all finished matches that don't have results yet.
+     * Fetch results for every match that has kicked off but has no result yet.
+     * One "finished matches" call per competition (instead of one call per match), then the stored status is
+     * brought up to date: the fixture sync never updates matches it has already saved, so without this they
+     * stay SCHEDULED forever and nothing is ever found to sync.
      */
     @Transactional
     public int syncResults() {
-        List<Match> matches = matchRepository.findFinishedWithoutResult();
-        int synced = 0;
+        List<Match> pending = matchRepository.findStartedWithoutResult(LocalDateTime.now(ZoneOffset.UTC));
+        if (pending.isEmpty()) {
+            log.info("No started matches without a result");
+            return 0;
+        }
 
-        for (Match match : matches) {
-            try {
-                syncMatchResult(match);
-                synced++;
-            } catch (Exception e) {
-                log.error("Failed to sync result for match {}: {}", match.getId(), e.getMessage());
+        Map<String, List<Match>> byCompetition = pending.stream()
+                .filter(m -> m.getLeague().getApiCompetitionCode() != null && m.getApiFixtureId() != null)
+                .collect(Collectors.groupingBy(m -> m.getLeague().getApiCompetitionCode()));
+
+        int synced = 0;
+        for (Map.Entry<String, List<Match>> entry : byCompetition.entrySet()) {
+            MatchesResponse response = footballDataClient.getMatchesByStatus(entry.getKey(), "FINISHED");
+            if (response == null || response.getMatches() == null) {
+                log.warn("No finished matches returned for {}", entry.getKey());
+                continue;
             }
+            Map<Integer, FootballDataDtos.Match> finished = response.getMatches().stream()
+                    .collect(Collectors.toMap(FootballDataDtos.Match::getId, m -> m, (a, b) -> a));
+
+            int waiting = 0;
+            for (Match match : entry.getValue()) {
+                FootballDataDtos.Match data = finished.get(match.getApiFixtureId());
+                if (data == null) {
+                    waiting++; // still playing, postponed, or not finished in the API yet
+                    continue;
+                }
+                try {
+                    if (saveResult(match, data.getScore())) synced++;
+                } catch (Exception e) {
+                    log.error("Failed to sync result for match {}: {}", match.getId(), e.getMessage());
+                }
+            }
+            log.info("Competition {}: {} started without result, {} not finished yet in the API",
+                    entry.getKey(), entry.getValue().size(), waiting);
         }
 
         log.info("Synced {} match results", synced);
@@ -56,10 +90,17 @@ public class ResultService {
             return;
         }
 
-        Score score = response.getMatch().getScore();
-        if (score == null || score.getFullTime() == null) {
+        saveResult(match, response.getMatch().getScore());
+    }
+
+    /**
+     * Stores the final score and marks the match FINISHED. The match must already be saved.
+     * Returns false when the score is missing.
+     */
+    public boolean saveResult(Match match, Score score) {
+        if (score == null || score.getFullTime() == null || score.getFullTime().getHome() == null) {
             log.warn("No score data for match {}", match.getApiFixtureId());
-            return;
+            return false;
         }
 
         int homeGoalsTotal = score.getFullTime().getHome() != null ? score.getFullTime().getHome() : 0;
@@ -92,9 +133,13 @@ public class ResultService {
 
         result.calculateDerivedFields();
         matchResultRepository.save(result);
+        match.setResult(result);
+        match.setStatus("FINISHED");
+        matchRepository.save(match);
 
         log.info("Saved result for {} {} - {} {}",
                 match.getHomeTeam().getName(), homeGoalsTotal,
                 awayGoalsTotal, match.getAwayTeam().getName());
+        return true;
     }
 }

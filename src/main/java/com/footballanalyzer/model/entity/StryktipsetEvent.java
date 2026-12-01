@@ -46,6 +46,40 @@ public class StryktipsetEvent {
     @Column(name = "odds_2", precision = 6, scale = 2)
     private BigDecimal odds2;
 
+    // Opening odds — kept by Svenska Spel after the draw closes (current odds are wiped)
+    @Column(name = "start_odds_1", precision = 6, scale = 2)
+    private BigDecimal startOdds1;
+
+    @Column(name = "start_odds_x", precision = 6, scale = 2)
+    private BigDecimal startOddsX;
+
+    @Column(name = "start_odds_2", precision = 6, scale = 2)
+    private BigDecimal startOdds2;
+
+    // AI probability estimate (web-researched), blended with odds for row selection
+    @Column(name = "ai_prob_1", precision = 5, scale = 4)
+    private BigDecimal aiProb1;
+
+    @Column(name = "ai_prob_x", precision = 5, scale = 4)
+    private BigDecimal aiProbX;
+
+    @Column(name = "ai_prob_2", precision = 5, scale = 4)
+    private BigDecimal aiProb2;
+
+    @Column(name = "ai_prob_reasoning", columnDefinition = "TEXT")
+    private String aiProbReasoning;
+
+    /** Key facts the AI relied on, newline separated. */
+    @Column(name = "ai_prob_factors", columnDefinition = "TEXT")
+    private String aiProbFactors;
+
+    /** Signs the AI rates worth playing for a big win, e.g. "X" or "X,2"; empty = none. */
+    @Column(name = "ai_value_signs", length = 5)
+    private String aiValueSigns;
+
+    @Column(name = "ai_value_note", columnDefinition = "TEXT")
+    private String aiValueNote;
+
     // Svenska folket distribution (percentages)
     @Column(name = "sf_1", precision = 5, scale = 2)
     private BigDecimal sf1;

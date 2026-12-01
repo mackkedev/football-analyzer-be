@@ -1,3 +1,6 @@
+-- Baseline: the schema as it was managed by schema.sql/data.sql before Flyway.
+-- Existing databases are baselined at version 1 and skip this file (spring.flyway.baseline-on-migrate).
+
 -- ============================================
 -- LEAGUES
 -- ============================================
@@ -66,6 +69,24 @@ CREATE INDEX IF NOT EXISTS idx_match_kickoff ON match(kickoff_time);
 CREATE INDEX IF NOT EXISTS idx_match_status ON match(status);
 CREATE INDEX IF NOT EXISTS idx_match_home_team ON match(home_team_id);
 CREATE INDEX IF NOT EXISTS idx_match_away_team ON match(away_team_id);
+
+-- ============================================
+-- MATCH ODDS (The Odds API, median across bookmakers)
+-- ============================================
+CREATE TABLE IF NOT EXISTS match_odds (
+    id                  BIGSERIAL PRIMARY KEY,
+    match_id            BIGINT NOT NULL UNIQUE REFERENCES match(id) ON DELETE CASCADE,
+    provider_event_id   VARCHAR(64),
+    home_win            DECIMAL(7,3),
+    draw                DECIMAL(7,3),
+    away_win            DECIMAL(7,3),
+    over_25             DECIMAL(7,3),
+    under_25            DECIMAL(7,3),
+    btts_yes            DECIMAL(7,3),
+    btts_no             DECIMAL(7,3),
+    bookmakers          INTEGER,
+    updated_at          TIMESTAMP NOT NULL DEFAULT NOW()
+);
 
 -- ============================================
 -- MATCH RESULTS
@@ -219,3 +240,88 @@ CREATE TABLE IF NOT EXISTS stryktipset_event (
 );
 
 CREATE INDEX IF NOT EXISTS idx_stryktipset_event_draw ON stryktipset_event(draw_id);
+
+-- ============================================
+-- MIGRATION: support multiple Svenska Spel products (stryktipset, europatipset)
+-- ============================================
+ALTER TABLE stryktipset_draw ADD COLUMN IF NOT EXISTS product VARCHAR(20) NOT NULL DEFAULT 'stryktipset';
+ALTER TABLE stryktipset_draw DROP CONSTRAINT IF EXISTS stryktipset_draw_draw_number_key;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_stryktipset_draw_product_number ON stryktipset_draw(product, draw_number);
+
+-- ============================================
+-- MIGRATION: turnover, opening odds and payouts (row value / backtest)
+-- ============================================
+ALTER TABLE stryktipset_draw ADD COLUMN IF NOT EXISTS net_sale DECIMAL(14,2);
+ALTER TABLE stryktipset_event ADD COLUMN IF NOT EXISTS start_odds_1 DECIMAL(6,2);
+ALTER TABLE stryktipset_event ADD COLUMN IF NOT EXISTS start_odds_x DECIMAL(6,2);
+ALTER TABLE stryktipset_event ADD COLUMN IF NOT EXISTS start_odds_2 DECIMAL(6,2);
+
+-- Actual payout per prize tier (13/12/11/10 rätt) once a draw is finalized
+CREATE TABLE IF NOT EXISTS stryktipset_payout (
+    id          BIGSERIAL PRIMARY KEY,
+    draw_id     BIGINT NOT NULL REFERENCES stryktipset_draw(id),
+    win_div     INTEGER NOT NULL,          -- 0 = 13 rätt, 1 = 12 rätt, 2 = 11 rätt, 3 = 10 rätt
+    name        VARCHAR(20) NOT NULL,
+    winners     INTEGER NOT NULL,
+    amount      DECIMAL(14,2) NOT NULL,    -- payout per winning row (SEK)
+    UNIQUE(draw_id, win_div)
+);
+
+CREATE INDEX IF NOT EXISTS idx_stryktipset_payout_draw ON stryktipset_payout(draw_id);
+
+-- ============================================
+-- MIGRATION: AI probability estimates (web-researched) per pool match
+-- ============================================
+ALTER TABLE stryktipset_event ADD COLUMN IF NOT EXISTS ai_prob_1 DECIMAL(5,4);
+ALTER TABLE stryktipset_event ADD COLUMN IF NOT EXISTS ai_prob_x DECIMAL(5,4);
+ALTER TABLE stryktipset_event ADD COLUMN IF NOT EXISTS ai_prob_2 DECIMAL(5,4);
+ALTER TABLE stryktipset_event ADD COLUMN IF NOT EXISTS ai_prob_reasoning TEXT;
+ALTER TABLE stryktipset_event ADD COLUMN IF NOT EXISTS ai_prob_factors TEXT;
+ALTER TABLE stryktipset_draw ADD COLUMN IF NOT EXISTS ai_prob_sources TEXT;
+ALTER TABLE stryktipset_draw ADD COLUMN IF NOT EXISTS ai_prob_updated_at TIMESTAMP;
+
+-- ============================================
+-- MIGRATION: AI analysis memory — every AI run on a pool draw, evaluated against the result,
+-- plus the AI's own post-mortem, fed back into later analyses
+-- ============================================
+CREATE TABLE IF NOT EXISTS ai_pool_analysis (
+    id              BIGSERIAL PRIMARY KEY,
+    draw_id         BIGINT NOT NULL REFERENCES stryktipset_draw(id),
+    kind            VARCHAR(20) NOT NULL,      -- PREDICTIONS | COUPON | PROBABILITIES
+    model           VARCHAR(80),               -- which AI answered (Gemini or the Claude fallback)
+    created_at      TIMESTAMP NOT NULL DEFAULT NOW(),
+    summary         TEXT,                      -- e.g. the coupon strategy
+    picks           TEXT NOT NULL,             -- JSON: per match odds, public %, the AI's sign(s)/probabilities, reasoning
+    evaluated_at    TIMESTAMP,
+    hits            INTEGER,                   -- matches where the AI's sign(s) contained the result
+    total           INTEGER,
+    ai_avg_prob     DECIMAL(6,4),              -- PROBABILITIES: average probability the AI gave the actual outcome
+    odds_avg_prob   DECIMAL(6,4)               -- ... and what the odds gave it
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_pool_analysis_draw ON ai_pool_analysis(draw_id, kind);
+CREATE INDEX IF NOT EXISTS idx_ai_pool_analysis_unevaluated ON ai_pool_analysis(evaluated_at) WHERE evaluated_at IS NULL;
+
+-- The AI's post-mortem of a played draw (JSON: summary, what went well/wrong, lessons)
+ALTER TABLE stryktipset_draw ADD COLUMN IF NOT EXISTS ai_lessons TEXT;
+ALTER TABLE stryktipset_draw ADD COLUMN IF NOT EXISTS ai_lessons_at TIMESTAMP;
+
+-- ============================================
+-- MIGRATION: big-win value picks from the AI probability analysis, and who answered
+-- ============================================
+ALTER TABLE stryktipset_event ADD COLUMN IF NOT EXISTS ai_value_signs VARCHAR(5);   -- e.g. "X" or "X,2"; '' = none
+ALTER TABLE stryktipset_event ADD COLUMN IF NOT EXISTS ai_value_note TEXT;
+ALTER TABLE stryktipset_draw ADD COLUMN IF NOT EXISTS ai_big_win_plan TEXT;
+ALTER TABLE stryktipset_draw ADD COLUMN IF NOT EXISTS ai_prob_model VARCHAR(80);
+ALTER TABLE stryktipset_draw ADD COLUMN IF NOT EXISTS ai_prob_searches INTEGER;
+
+-- Leagues (was data.sql)
+INSERT INTO league (name, country, api_league_id, current_season, api_competition_code) VALUES
+    ('Premier League', 'England', 39, 2026, 'PL'),
+    ('Serie A', 'Italy', 135, 2026, 'SA'),
+    ('Bundesliga', 'Germany', 78, 2026, 'BL1'),
+    ('La Liga', 'Spain', 140, 2026, 'PD'),
+    ('Championship', 'England', 40, 2026, 'ELC')
+ON CONFLICT (api_league_id) DO UPDATE SET
+    current_season = EXCLUDED.current_season,
+    api_competition_code = EXCLUDED.api_competition_code;
